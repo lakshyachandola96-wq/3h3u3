@@ -1,0 +1,80 @@
+name: Build Achilles 1.21.11
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Find and extract Achilles source ZIP
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/achilles-source"
+          archive=""
+
+          while IFS= read -r -d '' candidate; do
+            if unzip -Z1 "$candidate" | grep -qE '(^|/)settings.gradle$'; then
+              archive="$candidate"
+              break
+            fi
+          done < <(find "$GITHUB_WORKSPACE" -type f -iname '*.zip' -not -path '*/.git/*' -print0)
+
+          if [ -z "$archive" ]; then
+            echo "::error::No uploaded source ZIP containing settings.gradle was found."
+            exit 1
+          fi
+
+          unzip -q "$archive" -d "$RUNNER_TEMP/achilles-source"
+          settings_file="$(find "$RUNNER_TEMP/achilles-source" -type f -name settings.gradle -print -quit)"
+          test -n "$settings_file"
+          project_dir="$(dirname "$settings_file")"
+          test -f "$project_dir/client/build.gradle"
+          echo "project_dir=$project_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Gradle 9.2.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.2.1'
+          cache-disabled: true
+
+      - name: Build Achilles
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        run: gradle -p "$PROJECT_DIR" :client:build --no-daemon --stacktrace
+
+      - name: Verify and collect JAR
+        env:
+          PROJECT_DIR: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/achilles-jars"
+          find "$PROJECT_DIR" -type f -path '*/build/libs/*.jar' -exec cp {} "$RUNNER_TEMP/achilles-jars/" \;
+          test -n "$(find "$RUNNER_TEMP/achilles-jars" -maxdepth 1 -type f -name '*.jar' -print -quit)"
+          ls -lh "$RUNNER_TEMP/achilles-jars"
+
+      - name: Upload JAR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Achilles-Minecraft-1.21.11
+          path: ${{ runner.temp }}/achilles-jars/*.jar
+          if-no-files-found: error
+          retention-days: 14
